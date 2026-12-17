@@ -298,18 +298,25 @@ export default function App() {
     try {
       const supabase = getMobileSupabase();
       const id = email.trim().toLowerCase();
+      const escaped = id.replace(/[\\%_]/g, '\\$&');
+      const [{ data: byEmail }, { data: byUsername }] = await Promise.all([
+        supabase.from('users').select('*').ilike('email', escaped).limit(5),
+        supabase.from('users').select('*').ilike('username', escaped).limit(5),
+      ]);
+      const candidates = [...(byEmail || []), ...(byUsername || [])];
       let found: any = null;
-      const { data: byEmail } = await supabase.from('users').select('*').eq('email', id).maybeSingle();
-      found = byEmail;
-      if (!found) {
-        const { data: byUsername } = await supabase
-          .from('users')
-          .select('*')
-          .eq('username', id)
-          .maybeSingle();
-        found = byUsername;
+      for (const candidate of candidates) {
+        const stored = typeof candidate?.password_hash === 'string' ? candidate.password_hash.trim() : '';
+        if (!stored || stored === '[REDACTED]') continue;
+        const ok = stored.startsWith('$2')
+          ? await bcrypt.compare(password, stored.replace(/^\$2[xy]\$/, '$2b$'))
+          : password === stored;
+        if (ok) {
+          found = candidate;
+          break;
+        }
       }
-      if (!found || !found.password_hash || !(await bcrypt.compare(password, found.password_hash))) {
+      if (!found) {
         throw new Error('Invalid credentials.');
       }
       const { data: tp } = await supabase

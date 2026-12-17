@@ -363,6 +363,115 @@ async function recalculateTutorRating(tutorId: number): Promise<void> {
 // AUTHENTICATION & ADMIN GATE
 // ==========================================
 
+const BCRYPT_HASH_REGEX = /^\$2[abxy]\$\d{2}\$[./A-Za-z0-9]{53}$/;
+const SHA256_HEX_REGEX = /^[a-f0-9]{64}$/i;
+
+function isUsableStoredPassword(stored: unknown): boolean {
+  if (typeof stored !== 'string') return false;
+  const trimmed = stored.trim();
+  return trimmed.length > 0 && trimmed !== '[REDACTED]';
+}
+
+function isUserVerifiedFlag(value: unknown): boolean {
+  return value === true || value === 'true' || Number(value) === 1;
+}
+
+function escapeLikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, '\\$&');
+}
+
+async function hashPassword(password: string): Promise<string> {
+  return bcrypt.hash(String(password), 10);
+}
+
+async function sha256Hex(value: string): Promise<string> {
+  const data = new TextEncoder().encode(value);
+  const digest = await crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function verifyStoredPassword(
+  plainPassword: string,
+  storedHash: unknown
+): Promise<{ valid: boolean; needsRehash: boolean }> {
+  if (!isUsableStoredPassword(storedHash)) {
+    return { valid: false, needsRehash: false };
+  }
+  const candidate = String(plainPassword);
+  const cleanStored = String(storedHash).trim();
+
+  if (cleanStored.startsWith('$2')) {
+    const normalizedBcrypt = cleanStored.replace(/^\$2[xy]\$/, '$2b$');
+    try {
+      const ok = await bcrypt.compare(candidate, normalizedBcrypt);
+      const needsRehash =
+        ok && (cleanStored !== normalizedBcrypt || !BCRYPT_HASH_REGEX.test(cleanStored));
+      return { valid: ok, needsRehash };
+    } catch {
+      return { valid: false, needsRehash: false };
+    }
+  }
+
+  if (SHA256_HEX_REGEX.test(cleanStored)) {
+    const hex = await sha256Hex(candidate);
+    const ok = hex.toLowerCase() === cleanStored.toLowerCase();
+    return { valid: ok, needsRehash: ok };
+  }
+
+  const ok = candidate === cleanStored;
+  return { valid: ok, needsRehash: ok };
+}
+
+async function findUsersByIdentifier(
+  rawIdentifier: string,
+  preferredRole?: 'admin' | 'tutor' | 'student'
+): Promise<any[]> {
+  const supabase = getSupabase();
+  const cleanId = String(rawIdentifier || '').trim().toLowerCase();
+  if (!cleanId) return [];
+
+  const escaped = escapeLikePattern(cleanId);
+  const [{ data: byEmail, error: emailErr }, { data: byUsername, error: userErr }] =
+    await Promise.all([
+      supabase.from('users').select('*').ilike('email', escaped).limit(10),
+      supabase.from('users').select('*').ilike('username', escaped).limit(10),
+    ]);
+
+  if (emailErr) throw new ServiceError(emailErr.message || 'Failed to sign in.');
+  if (userErr) throw new ServiceError(userErr.message || 'Failed to sign in.');
+
+  const deduped = new Map<number, any>();
+  for (const row of [...(byEmail || []), ...(byUsername || [])]) {
+    if (row && typeof row.id === 'number') {
+      deduped.set(row.id, row);
+    }
+  }
+
+  if (deduped.size === 0) {
+    const { data: looseRows, error: looseErr } = await supabase
+      .from('users')
+      .select('*')
+      .or(`email.ilike.%${escaped}%,username.ilike.%${escaped}%`)
+      .limit(20);
+    if (looseErr) throw new ServiceError(looseErr.message || 'Failed to sign in.');
+    for (const row of looseRows || []) {
+      const rowEmail = String(row?.email || '').trim().toLowerCase();
+      const rowUsername = String(row?.username || '').trim().toLowerCase();
+      if (rowEmail === cleanId || rowUsername === cleanId) {
+        deduped.set(row.id, row);
+      }
+    }
+  }
+
+  const candidates = Array.from(deduped.values());
+  if (preferredRole === 'admin') {
+    candidates.sort((a, b) => (a.role === 'admin' ? -1 : 1) - (b.role === 'admin' ? -1 : 1));
+  }
+  return candidates;
+}
+
 export async function getAdminBootstrapStatus(): Promise<{
   adminClaimed: boolean;
   envPasscodeConfigured: boolean;
@@ -370,15 +479,17 @@ export async function getAdminBootstrapStatus(): Promise<{
   const supabase = getSupabase();
   const { data, error } = await supabase
     .from('users')
-    .select('id')
-    .eq('role', 'admin')
-    .limit(1);
+    .select('id, password_hash')
+    .eq('role', 'admin');
 
   if (error) {
     throw new ServiceError(error.message || 'Failed to check admin status.');
   }
+  const adminClaimed = Boolean(
+    (data || []).some((row) => isUsableStoredPassword(row.password_hash))
+  );
   return {
-    adminClaimed: Boolean(data && data.length > 0),
+    adminClaimed,
     envPasscodeConfigured: false,
   };
 }
@@ -400,33 +511,34 @@ export async function claimInitialAdmin(input: {
     throw new ServiceError('Admin password must be at least 8 characters.');
   }
 
-  const { data: existingAdmin } = await supabase
+  const { data: existingAdmins } = await supabase
     .from('users')
-    .select('id')
-    .eq('role', 'admin')
-    .limit(1);
+    .select('id, password_hash')
+    .eq('role', 'admin');
 
-  if (existingAdmin && existingAdmin.length > 0) {
+  const hasActiveAdmin = (existingAdmins || []).some((row) =>
+    isUsableStoredPassword(row.password_hash)
+  );
+  if (hasActiveAdmin) {
     throw new ServiceError(
       'Campus Admin account is already claimed. Sign in with your admin email and password.',
       403
     );
   }
 
-  const hash = await bcrypt.hash(password, 10);
-  const username = cleanEmail.split('@')[0].replace(/[^a-z0-9._-]/g, '') || 'campus.admin';
+  const hash = await hashPassword(password);
+  const derivedUsername = cleanEmail.split('@')[0].replace(/[^a-z0-9._-]/g, '') || 'campus.admin';
 
-  const { data: existingUser } = await supabase
-    .from('users')
-    .select('*')
-    .eq('email', cleanEmail)
-    .maybeSingle();
+  const existingMatches = await findUsersByIdentifier(cleanEmail);
+  const existingUser =
+    existingMatches.find((u) => String(u.email || '').trim().toLowerCase() === cleanEmail) || null;
 
   let savedUser: any;
   if (existingUser) {
     const { data, error } = await supabase
       .from('users')
       .update({
+        email: cleanEmail,
         role: 'admin',
         admin_tier: 'main',
         password_hash: hash,
@@ -438,6 +550,14 @@ export async function claimInitialAdmin(input: {
     if (error || !data) throw new ServiceError(error?.message || 'Failed to update admin account.');
     savedUser = data;
   } else {
+    const { data: collision } = await supabase
+      .from('users')
+      .select('id')
+      .ilike('username', escapeLikePattern(derivedUsername))
+      .limit(1);
+    const username =
+      collision && collision.length > 0 ? `${derivedUsername}.${randomInt(10, 99)}` : derivedUsername;
+
     const { data, error } = await supabase
       .from('users')
       .insert({
@@ -467,62 +587,77 @@ export async function claimInitialAdmin(input: {
 export async function loginUser(input: {
   identifier: string;
   password: string;
-  loginAs?: 'student' | 'tutor';
+  loginAs?: 'student' | 'tutor' | 'admin';
 }): Promise<{ user: UserProfile }> {
   const supabase = getSupabase();
   const identifier = String(input.identifier || '').trim().toLowerCase();
   const password = String(input.password || '');
-  const loginAs = input.loginAs === 'tutor' ? 'tutor' : 'student';
+  const loginAs =
+    input.loginAs === 'admin' ? 'admin' : input.loginAs === 'tutor' ? 'tutor' : 'student';
 
   if (!identifier || !password) {
     throw new ServiceError('Email/username and password are required.');
   }
 
-  let user: any = null;
-  const { data: byEmail, error: emailErr } = await supabase
-    .from('users')
-    .select('*')
-    .eq('email', identifier)
-    .maybeSingle();
-  if (emailErr) {
-    throw new ServiceError(emailErr.message || 'Failed to sign in.');
-  }
-  user = byEmail;
-
-  if (!user) {
-    const { data: byUsername, error: userErr } = await supabase
-      .from('users')
-      .select('*')
-      .eq('username', identifier)
-      .maybeSingle();
-    if (userErr) {
-      throw new ServiceError(userErr.message || 'Failed to sign in.');
-    }
-    user = byUsername;
-  }
-  if (!user) {
+  const candidates = await findUsersByIdentifier(identifier, loginAs);
+  if (candidates.length === 0) {
     throw new ServiceError('Invalid credentials.', 401);
   }
-  if (!user.password_hash) {
+
+  const usableCandidates = candidates.filter((u) => isUsableStoredPassword(u.password_hash));
+  if (usableCandidates.length === 0) {
+    const primary = candidates[0];
+    if (primary.role === 'admin' || loginAs === 'admin') {
+      throw new ServiceError(
+        'This administrator account does not have a password set yet. Initialize or reset the admin password first.',
+        401
+      );
+    }
     throw new ServiceError(
       'This seeded tutor account has no password set yet. The main admin can set a login password for this tutor inside /admin.',
       401
     );
   }
 
-  const valid = await bcrypt.compare(password, user.password_hash);
-  if (!valid) {
+  let matchedUser: any = null;
+  let needsRehash = false;
+  for (const candidate of usableCandidates) {
+    const check = await verifyStoredPassword(password, candidate.password_hash);
+    if (check.valid) {
+      matchedUser = candidate;
+      needsRehash = check.needsRehash;
+      break;
+    }
+  }
+
+  if (!matchedUser) {
     throw new ServiceError('Invalid credentials.', 401);
   }
 
-  if (!user.is_verified) {
+  if (loginAs === 'admin' && matchedUser.role !== 'admin') {
+    throw new ServiceError('This account does not have administrator privileges.', 403);
+  }
+
+  if (needsRehash) {
+    try {
+      const upgradedHash = await hashPassword(password);
+      await supabase
+        .from('users')
+        .update({ password_hash: upgradedHash })
+        .eq('id', matchedUser.id);
+    } catch {
+      // Non-fatal if background hash upgrade is blocked
+    }
+  }
+
+  if (matchedUser.role !== 'admin' && !isUserVerifiedFlag(matchedUser.is_verified)) {
     throw new ServiceError('Email verification required before sign in.', 403, {
       needsVerification: true,
-      email: user.email,
+      email: matchedUser.email,
     });
   }
 
-  const formatted = await formatUserRow(user);
+  const formatted = await formatUserRow(matchedUser);
   if (loginAs === 'tutor' && !formatted.hasTutorProfile) {
     throw new ServiceError(
       'This account is not an approved tutor yet. Sign in as a Student first and apply via Become a Tutor.',
@@ -530,7 +665,7 @@ export async function loginUser(input: {
     );
   }
 
-  setActiveSessionUserId(user.id);
+  setActiveSessionUserId(matchedUser.id);
   return { user: formatted };
 }
 
@@ -606,7 +741,7 @@ export async function registerStudent(input: {
     );
   }
 
-  const passwordHash = await bcrypt.hash(String(input.password), 10);
+  const passwordHash = await hashPassword(String(input.password));
   const otpCode = String(randomInt(100000, 999999));
   const otpHash = await bcrypt.hash(otpCode, 8);
   const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
@@ -761,41 +896,50 @@ export async function verifyStudentCredentials(input: {
     throw new ServiceError('Student email/username and password are required.');
   }
 
-  let user: any = null;
-  const { data: byEmail } = await supabase
-    .from('users')
-    .select('*')
-    .eq('email', identifier)
-    .maybeSingle();
-  user = byEmail;
-  if (!user) {
-    const { data: byUsername } = await supabase
-      .from('users')
-      .select('*')
-      .eq('username', identifier)
-      .maybeSingle();
-    user = byUsername;
-  }
-  if (!user || !user.password_hash) {
+  const candidates = await findUsersByIdentifier(identifier);
+  const usable = candidates.filter((u) => isUsableStoredPassword(u.password_hash));
+  if (usable.length === 0) {
     throw new ServiceError('No matching student account found with those credentials.', 401);
   }
 
-  const valid = await bcrypt.compare(password, user.password_hash);
-  if (!valid) {
+  let matchedUser: any = null;
+  let needsRehash = false;
+  for (const candidate of usable) {
+    const check = await verifyStoredPassword(password, candidate.password_hash);
+    if (check.valid) {
+      matchedUser = candidate;
+      needsRehash = check.needsRehash;
+      break;
+    }
+  }
+
+  if (!matchedUser) {
     throw new ServiceError('Incorrect student password.', 401);
   }
 
-  if (!user.is_verified) {
+  if (needsRehash) {
+    try {
+      const upgradedHash = await hashPassword(password);
+      await supabase
+        .from('users')
+        .update({ password_hash: upgradedHash })
+        .eq('id', matchedUser.id);
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  if (!isUserVerifiedFlag(matchedUser.is_verified)) {
     throw new ServiceError(
       'Please verify your @stu.cu.edu.ng OTP before applying to become a tutor.',
       403
     );
   }
 
-  setActiveSessionUserId(user.id);
+  setActiveSessionUserId(matchedUser.id);
   return {
     verified: true,
-    user: await formatUserRow(user),
+    user: await formatUserRow(matchedUser),
   };
 }
 
@@ -2566,7 +2710,7 @@ export async function adminSaveTutor(input: {
     );
   }
 
-  const hash = await bcrypt.hash(String(input.password), 10);
+  const hash = await hashPassword(String(input.password));
   const { data: createdUser, error: userErr } = await supabase
     .from('users')
     .insert({
@@ -2631,13 +2775,18 @@ export async function adminSetTutorPassword(
     throw new ServiceError('Tutor account not found.', 404);
   }
 
-  const hash = await bcrypt.hash(password, 10);
-  const { error } = await supabase
+  const hash = await hashPassword(password);
+  const { data: updated, error } = await supabase
     .from('users')
     .update({ password_hash: hash, is_verified: 1 })
-    .eq('id', targetUserId);
+    .eq('id', targetUserId)
+    .select('id, password_hash')
+    .maybeSingle();
 
   if (error) throw new ServiceError(error.message);
+  if (!updated || updated.password_hash !== hash) {
+    throw new ServiceError('Failed to save password update to database.');
+  }
   return { message: `Login password updated for ${user.full_name} (${user.email}).` };
 }
 
@@ -2726,17 +2875,15 @@ export async function adminAddSubAdmin(input: {
   }
 
   const supabase = getSupabase();
-  const { data: existing } = await supabase
-    .from('users')
-    .select('id, role, admin_tier')
-    .eq('email', cleanEmail)
-    .maybeSingle();
+  const existingMatches = await findUsersByIdentifier(cleanEmail);
+  const existing =
+    existingMatches.find((u) => String(u.email || '').trim().toLowerCase() === cleanEmail) || null;
 
   if (existing && existing.role === 'admin' && existing.admin_tier === 'main') {
     throw new ServiceError('Cannot overwrite the Main Administrator from this form.');
   }
 
-  const hash = await bcrypt.hash(password, 10);
+  const hash = await hashPassword(password);
   const derivedUsername =
     cleanEmail.split('@')[0].replace(/[^a-z0-9._-]/g, '') || `admin.${randomInt(100, 999)}`;
   const cleanName =
@@ -2744,14 +2891,23 @@ export async function adminAddSubAdmin(input: {
 
   if (existing) {
     const updatePayload: Record<string, any> = {
+      email: cleanEmail,
       role: 'admin',
       admin_tier: 'sub',
       password_hash: hash,
       is_verified: 1,
     };
     if (suppliedName) updatePayload.full_name = cleanName;
-    const { error } = await supabase.from('users').update(updatePayload).eq('id', existing.id);
+    const { data: updated, error } = await supabase
+      .from('users')
+      .update(updatePayload)
+      .eq('id', existing.id)
+      .select('id, password_hash')
+      .maybeSingle();
     if (error) throw new ServiceError(error.message);
+    if (!updated || updated.password_hash !== hash) {
+      throw new ServiceError('Failed to save Sub-Admin password update to database.');
+    }
     return {
       message: `${cleanEmail} granted Sub-Admin access (add tutors & approve transactions).`,
     };
@@ -2760,10 +2916,11 @@ export async function adminAddSubAdmin(input: {
   const { data: collision } = await supabase
     .from('users')
     .select('id')
-    .eq('username', derivedUsername)
-    .maybeSingle();
+    .ilike('username', escapeLikePattern(derivedUsername))
+    .limit(1);
 
-  const finalUsername = collision ? `${derivedUsername}.${randomInt(10, 99)}` : derivedUsername;
+  const finalUsername =
+    collision && collision.length > 0 ? `${derivedUsername}.${randomInt(10, 99)}` : derivedUsername;
   const { error } = await supabase.from('users').insert({
     username: finalUsername,
     full_name: cleanName,
@@ -2828,23 +2985,28 @@ export async function adminChangeOwnPassword(input: {
   if (newPassword.length < 8) {
     throw new ServiceError('New admin password must be at least 8 characters.');
   }
-  if (!adminUser.password_hash) {
-    throw new ServiceError('Admin user record not found.', 404);
+  if (!isUsableStoredPassword(adminUser.password_hash)) {
+    throw new ServiceError('Admin user record does not have an active password set.', 404);
   }
 
-  const matches = await bcrypt.compare(currentPassword, adminUser.password_hash);
-  if (!matches) {
+  const check = await verifyStoredPassword(currentPassword, adminUser.password_hash);
+  if (!check.valid) {
     throw new ServiceError('Current admin password is incorrect.', 401);
   }
 
-  const newHash = await bcrypt.hash(newPassword, 10);
+  const newHash = await hashPassword(newPassword);
   const supabase = getSupabase();
-  const { error } = await supabase
+  const { data: updated, error } = await supabase
     .from('users')
-    .update({ password_hash: newHash })
-    .eq('id', adminUser.id);
+    .update({ password_hash: newHash, is_verified: 1 })
+    .eq('id', adminUser.id)
+    .select('id, password_hash')
+    .maybeSingle();
 
   if (error) throw new ServiceError(error.message);
+  if (!updated || updated.password_hash !== newHash) {
+    throw new ServiceError('Failed to update admin password in database.');
+  }
   return { message: 'Admin password updated successfully.' };
 }
 

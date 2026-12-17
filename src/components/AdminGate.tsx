@@ -55,7 +55,7 @@ export function AdminGate({ onAuthenticated, onExitAdminRoute, onToast }: AdminG
         onAuthenticated(res.user);
         onToast('Admin session unlocked.');
       } else {
-        const res = await loginUser({ identifier: email, password });
+        const res = await loginUser({ identifier: email, password, loginAs: 'admin' });
         if (res.user.role !== 'admin') {
           setActiveSessionUserId(null);
           setError('This account does not have administrator privileges.');
@@ -133,14 +133,16 @@ export function AdminGate({ onAuthenticated, onExitAdminRoute, onToast }: AdminG
 
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">
-              Admin Email (@stu.cu.edu.ng)
+              {isClaimMode ? 'Admin Email (@stu.cu.edu.ng)' : 'Admin Email or Username'}
             </label>
             <input
-              type="email"
+              type={isClaimMode ? 'email' : 'text'}
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="rogwanighie.2402036@stu.cu.edu.ng"
+              placeholder={
+                isClaimMode ? 'rogwanighie.2402036@stu.cu.edu.ng' : 'admin@stu.cu.edu.ng or username'
+              }
               className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-mono focus:border-violet-700 focus:outline-none"
             />
           </div>
