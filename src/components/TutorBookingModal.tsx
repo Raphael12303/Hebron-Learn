@@ -6,7 +6,11 @@ import {
   type TutorCardData,
   type UserProfile,
 } from '../shared/constants.ts';
-import { apiRequest } from '../lib/api.ts';
+import {
+  createAppointment,
+  fetchTutorDetails,
+  fetchTutorSlots,
+} from '../lib/supabaseService.ts';
 import { TutorAvatar } from './StatusPill.tsx';
 
 interface TutorBookingModalProps {
@@ -53,7 +57,7 @@ export function TutorBookingModal({
     setLoadingTutor(true);
     setError('');
     setSelectedSlots([]);
-    apiRequest<{ tutor: TutorCardData; reviews: ReviewItem[] }>(`/api/tutors/${tutorId}`)
+    fetchTutorDetails(tutorId)
       .then((res) => {
         setTutor(res.tutor);
         setReviews(res.reviews);
@@ -67,9 +71,7 @@ export function TutorBookingModal({
     if (!tutorId || !sessionDate) return;
     setLoadingSlots(true);
     setSelectedSlots([]);
-    apiRequest<{ openSlots: string[]; bookedSlots: string[] }>(
-      `/api/tutors/${tutorId}/slots?date=${encodeURIComponent(sessionDate)}`
-    )
+    fetchTutorSlots(tutorId, sessionDate)
       .then((res) => {
         setOpenSlots(res.openSlots);
         setBookedSlots(res.bookedSlots);
@@ -109,17 +111,14 @@ export function TutorBookingModal({
     setError('');
     setSubmitting(true);
     try {
-      const res = await apiRequest<{ bookingRef: string; totalCost: number }>('/api/appointments', {
-        method: 'POST',
-        body: JSON.stringify({
-          tutorId: tutor.id,
-          courseCode,
-          venue,
-          customVenueDetail: venue === 'Custom Room' ? customVenueDetail : null,
-          sessionDate,
-          timeSlots: selectedSlots,
-          notes,
-        }),
+      const res = await createAppointment({
+        tutorId: tutor.id,
+        courseCode,
+        venue,
+        customVenueDetail: venue === 'Custom Room' ? customVenueDetail : null,
+        sessionDate,
+        timeSlots: selectedSlots,
+        notes,
       });
       onToast(
         `Request ${res.bookingRef} sent! Total: ₦${res.totalCost.toLocaleString()}. Waiting for tutor acceptance.`

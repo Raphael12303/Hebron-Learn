@@ -24,51 +24,31 @@ import {
   type UserProfile,
   type WeeklyAvailability,
 } from '../shared/constants.ts';
-import { apiRequest } from '../lib/api.ts';
+import {
+  adminAddCourse,
+  adminAddSubAdmin,
+  adminChangeOwnPassword,
+  adminDeleteCourse,
+  adminManualVerifyTransaction,
+  adminRemoveSubAdmin,
+  adminRemoveTutor,
+  adminRunSaturdayReset,
+  adminSaveTutor,
+  adminSetTutorPassword,
+  fetchAdminApplications,
+  fetchAdminOverview,
+  fetchAdminTutors,
+  fetchManagedAdmins,
+  reviewTutorApplication,
+  searchAdminUsers,
+  type AdminManagedAdmin,
+  type AdminOverviewData,
+} from '../lib/supabaseService.ts';
 import { TutorAvatar } from './StatusPill.tsx';
 import { CourseCatalogSelector } from './CourseCatalogSelector.tsx';
 
-interface AdminOverview {
-  adminTier: AdminTier;
-  paystackLiveConfigured: boolean;
-  metrics: {
-    totalStudents: number;
-    activeTutors: number;
-    confirmedSessions: number;
-    totalRevenue: number;
-    pendingApplications: number;
-  };
-  transactions: Array<{
-    id: number;
-    appointmentId: number;
-    bookingRef: string;
-    courseCode: string;
-    appointmentStatus: string;
-    studentName: string;
-    tutorName: string;
-    reference: string;
-    virtualAccountNumber: string;
-    virtualBankName: string;
-    expectedAmount: number;
-    paidAmount: number;
-    status: string;
-    webhookSignatureValid: boolean;
-    webhookPayloadJson: string | null;
-    studentPaidAt: string | null;
-    verifiedAt: string | null;
-    createdAt: string;
-  }>;
-  courses: CourseItem[];
-}
-
-interface ManagedAdmin {
-  id: number;
-  username: string;
-  fullName: string;
-  email: string;
-  adminTier: AdminTier;
-  createdAt: string;
-}
+type AdminOverview = AdminOverviewData;
+type ManagedAdmin = AdminManagedAdmin;
 
 interface AdminDashboardViewProps {
   currentUser: UserProfile;
@@ -184,16 +164,16 @@ export function AdminDashboardView({ currentUser, onToast, onDataMutated }: Admi
     setLoading(true);
     try {
       const [ov, tuts] = await Promise.all([
-        apiRequest<AdminOverview>('/api/admin/overview'),
-        apiRequest<{ tutors: any[] }>('/api/admin/tutors'),
+        fetchAdminOverview(),
+        fetchAdminTutors(),
       ]);
       setOverview(ov);
       setManagedTutors(tuts.tutors);
 
       if (ov.adminTier === 'main') {
         const [apps, adminsRes] = await Promise.all([
-          apiRequest<{ applications: TutorApplicationItem[] }>('/api/admin/applications'),
-          apiRequest<{ admins: ManagedAdmin[] }>('/api/admin/admins'),
+          fetchAdminApplications(),
+          fetchManagedAdmins(),
         ]);
         setApplications(apps.applications);
         setManagedAdmins(adminsRes.admins);
@@ -216,13 +196,7 @@ export function AdminDashboardView({ currentUser, onToast, onDataMutated }: Admi
     if (!passwordTarget) return;
     setSavingPassword(true);
     try {
-      const res = await apiRequest<{ message: string }>(
-        `/api/admin/tutors/${passwordTarget.userId}/set-password`,
-        {
-          method: 'POST',
-          body: JSON.stringify({ password: newTutorLoginPassword }),
-        }
-      );
+      const res = await adminSetTutorPassword(passwordTarget.userId, newTutorLoginPassword);
       onToast(res.message);
       setPasswordTarget(null);
       setNewTutorLoginPassword('');
@@ -238,12 +212,9 @@ export function AdminDashboardView({ currentUser, onToast, onDataMutated }: Admi
     e.preventDefault();
     setChangingAdminPw(true);
     try {
-      const res = await apiRequest<{ message: string }>('/api/admin/change-password', {
-        method: 'POST',
-        body: JSON.stringify({
-          currentPassword: currentAdminPw,
-          newPassword: nextAdminPw,
-        }),
+      const res = await adminChangeOwnPassword({
+        currentPassword: currentAdminPw,
+        newPassword: nextAdminPw,
       });
       onToast(res.message);
       setShowChangeAdminPw(false);
@@ -260,13 +231,10 @@ export function AdminDashboardView({ currentUser, onToast, onDataMutated }: Admi
     e.preventDefault();
     setSavingAdmin(true);
     try {
-      const res = await apiRequest<{ message: string }>('/api/admin/admins', {
-        method: 'POST',
-        body: JSON.stringify({
-          fullName: newAdminName,
-          email: newAdminEmail,
-          password: newAdminPassword,
-        }),
+      const res = await adminAddSubAdmin({
+        fullName: newAdminName,
+        email: newAdminEmail,
+        password: newAdminPassword,
       });
       onToast(res.message);
       setNewAdminName('');
@@ -284,11 +252,10 @@ export function AdminDashboardView({ currentUser, onToast, onDataMutated }: Admi
     if (!removeTarget) return;
     setRemovingTarget(true);
     try {
-      const endpoint =
+      const res =
         removeTarget.kind === 'admin'
-          ? `/api/admin/admins/${removeTarget.userId}`
-          : `/api/admin/tutors/${removeTarget.userId}`;
-      const res = await apiRequest<{ message: string }>(endpoint, { method: 'DELETE' });
+          ? await adminRemoveSubAdmin(removeTarget.userId)
+          : await adminRemoveTutor(removeTarget.userId);
       onToast(res.message);
       setRemoveTarget(null);
       loadAdminData();
@@ -306,17 +273,14 @@ export function AdminDashboardView({ currentUser, onToast, onDataMutated }: Admi
 
   useEffect(() => {
     if (!showAddTutor || tutorMode !== 'promote') return;
-    apiRequest<{ users: any[] }>(`/api/admin/users/search?q=${encodeURIComponent(userSearchQuery)}`)
+    searchAdminUsers(userSearchQuery)
       .then((res) => setSearchResults(res.users))
       .catch(() => {});
   }, [showAddTutor, tutorMode, userSearchQuery]);
 
   async function handleReviewApplication(id: number, action: 'approve' | 'reject') {
     try {
-      const res = await apiRequest<{ message: string }>(`/api/admin/applications/${id}/review`, {
-        method: 'POST',
-        body: JSON.stringify({ action }),
-      });
+      const res = await reviewTutorApplication(id, action);
       onToast(res.message);
       loadAdminData();
       onDataMutated();
@@ -340,25 +304,22 @@ export function AdminDashboardView({ currentUser, onToast, onDataMutated }: Admi
 
     setSavingTutor(true);
     try {
-      const res = await apiRequest<{ message: string }>('/api/admin/tutors', {
-        method: 'POST',
-        body: JSON.stringify({
-          mode: tutorMode,
-          existingUserId: selectedUserId,
-          username: newUsername,
-          fullName: newFullName,
-          email: newEmail,
-          password: newPassword,
-          regNumber: newRegNumber,
-          department: newDepartment,
-          level: newLevel,
-          roomNumber: newRoom,
-          hall: tutorHall,
-          bio: tutorBio,
-          hourlyRate: tutorRate,
-          courses: tutorSelectedCourses,
-          weeklyAvailability: DEFAULT_ADMIN_WEEKLY,
-        }),
+      const res = await adminSaveTutor({
+        mode: tutorMode,
+        existingUserId: selectedUserId,
+        username: newUsername,
+        fullName: newFullName,
+        email: newEmail,
+        password: newPassword,
+        regNumber: newRegNumber,
+        department: newDepartment,
+        level: newLevel,
+        roomNumber: newRoom,
+        hall: tutorHall,
+        bio: tutorBio,
+        hourlyRate: tutorRate,
+        courses: tutorSelectedCourses,
+        weeklyAvailability: DEFAULT_ADMIN_WEEKLY,
       });
       onToast(res.message);
       setShowAddTutor(false);
@@ -375,9 +336,7 @@ export function AdminDashboardView({ currentUser, onToast, onDataMutated }: Admi
 
   async function handleManualVerifyTxn(txnId: number) {
     try {
-      const res = await apiRequest<{ message: string }>(`/api/admin/transactions/${txnId}/manual-verify`, {
-        method: 'POST',
-      });
+      const res = await adminManualVerifyTransaction(txnId);
       onToast(res.message);
       loadAdminData();
     } catch (err: any) {
@@ -401,16 +360,13 @@ export function AdminDashboardView({ currentUser, onToast, onDataMutated }: Admi
     e.preventDefault();
     try {
       const isGeneral = courseScope === 'General';
-      const res = await apiRequest<{ message: string }>('/api/admin/courses', {
-        method: 'POST',
-        body: JSON.stringify({
-          level: courseLevel,
-          scope: isGeneral ? 'General' : 'College',
-          college: courseScope,
-          department: isGeneral ? 'General' : courseDept,
-          courseCode,
-          courseTitle,
-        }),
+      const res = await adminAddCourse({
+        level: courseLevel,
+        scope: isGeneral ? 'General' : 'College',
+        college: courseScope,
+        department: isGeneral ? 'General' : courseDept,
+        courseCode,
+        courseTitle,
       });
       onToast(res.message);
       setCourseCode('');
@@ -424,7 +380,7 @@ export function AdminDashboardView({ currentUser, onToast, onDataMutated }: Admi
 
   async function handleDeleteCourse(id: number) {
     try {
-      await apiRequest(`/api/admin/courses/${id}`, { method: 'DELETE' });
+      await adminDeleteCourse(id);
       onToast('Course removed.');
       loadAdminData();
       onDataMutated();
@@ -435,9 +391,7 @@ export function AdminDashboardView({ currentUser, onToast, onDataMutated }: Admi
 
   async function handleGlobalSaturdayReset() {
     try {
-      const res = await apiRequest<{ message: string }>('/api/admin/saturday-reset', {
-        method: 'POST',
-      });
+      const res = await adminRunSaturdayReset();
       onToast(res.message);
     } catch (err: any) {
       onToast(err.message, 'error');
@@ -1437,7 +1391,13 @@ export function AdminDashboardView({ currentUser, onToast, onDataMutated }: Admi
               </button>
             </div>
             <pre className="max-h-72 overflow-auto rounded-xl bg-slate-950 p-4 text-[11px] font-mono text-emerald-300">
-              {JSON.stringify(JSON.parse(inspectedWebhook), null, 2)}
+              {(() => {
+                try {
+                  return JSON.stringify(JSON.parse(inspectedWebhook), null, 2);
+                } catch {
+                  return inspectedWebhook;
+                }
+              })()}
             </pre>
           </div>
         </div>

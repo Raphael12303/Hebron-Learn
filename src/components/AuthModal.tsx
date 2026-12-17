@@ -8,7 +8,12 @@ import {
   LEVELS,
   type UserProfile,
 } from '../shared/constants.ts';
-import { apiRequest, setAuthToken } from '../lib/api.ts';
+import {
+  loginUser,
+  registerStudent,
+  resendStudentOtp,
+  verifyStudentOtp,
+} from '../lib/supabaseService.ts';
 
 interface AuthModalProps {
   open: boolean;
@@ -63,11 +68,7 @@ export function AuthModal({
     setError('');
     setLoading(true);
     try {
-      const res = await apiRequest<{ token: string; user: UserProfile }>('/api/auth/login', {
-        method: 'POST',
-        body: JSON.stringify({ identifier, password: loginPassword, loginAs }),
-      });
-      setAuthToken(res.token);
+      const res = await loginUser({ identifier, password: loginPassword, loginAs });
       onAuthenticated(res.user, loginAs);
       onToast(
         loginAs === 'tutor'
@@ -98,23 +99,17 @@ export function AuthModal({
 
     setLoading(true);
     try {
-      const res = await apiRequest<{ email: string; devOtpPreview: string; message: string }>(
-        '/api/auth/register',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            username,
-            fullName,
-            email,
-            password: regPassword,
-            regNumber,
-            department,
-            level,
-            hall,
-            roomNumber,
-          }),
-        }
-      );
+      const res = await registerStudent({
+        username,
+        fullName,
+        email,
+        password: regPassword,
+        regNumber,
+        department,
+        level,
+        hall,
+        roomNumber,
+      });
       setOtpEmail(res.email);
       setDevOtpPreview(res.devOtpPreview || '');
       setMode('otp');
@@ -131,11 +126,7 @@ export function AuthModal({
     setError('');
     setLoading(true);
     try {
-      const res = await apiRequest<{ token: string; user: UserProfile }>('/api/auth/verify-otp', {
-        method: 'POST',
-        body: JSON.stringify({ email: otpEmail, otp: otpCode }),
-      });
-      setAuthToken(res.token);
+      const res = await verifyStudentOtp({ email: otpEmail, otp: otpCode });
       onAuthenticated(res.user, 'student');
       onToast('Student email verified! Welcome to Hebron Learn.');
       onClose();
@@ -150,10 +141,7 @@ export function AuthModal({
     setError('');
     setLoading(true);
     try {
-      const res = await apiRequest<{ devOtpPreview: string }>('/api/auth/resend-otp', {
-        method: 'POST',
-        body: JSON.stringify({ email: otpEmail }),
-      });
+      const res = await resendStudentOtp(otpEmail);
       setDevOtpPreview(res.devOtpPreview || '');
       onToast('Fresh verification OTP issued.');
     } catch (err: any) {

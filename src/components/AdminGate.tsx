@@ -1,7 +1,12 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { KeyRound, ShieldCheck } from 'lucide-react';
 import type { UserProfile } from '../shared/constants.ts';
-import { apiRequest, setAuthToken } from '../lib/api.ts';
+import {
+  claimInitialAdmin,
+  getAdminBootstrapStatus,
+  loginUser,
+  setActiveSessionUserId,
+} from '../lib/supabaseService.ts';
 
 interface AdminGateProps {
   onAuthenticated: (user: UserProfile) => void;
@@ -22,7 +27,7 @@ export function AdminGate({ onAuthenticated, onExitAdminRoute, onToast }: AdminG
   const [error, setError] = useState('');
 
   useEffect(() => {
-    apiRequest<{ adminClaimed: boolean; envPasscodeConfigured: boolean }>('/api/auth/bootstrap-status')
+    getAdminBootstrapStatus()
       .then((res) => {
         setAdminClaimed(res.adminClaimed);
         setEnvPasscodeConfigured(res.envPasscodeConfigured);
@@ -42,28 +47,20 @@ export function AdminGate({ onAuthenticated, onExitAdminRoute, onToast }: AdminG
     setLoading(true);
     try {
       if (isClaimMode) {
-        const res = await apiRequest<{ token: string; user: UserProfile }>('/api/auth/claim-admin', {
-          method: 'POST',
-          body: JSON.stringify({
-            email,
-            fullName,
-            password,
-            passcode,
-          }),
+        const res = await claimInitialAdmin({
+          email,
+          fullName,
+          password,
         });
-        setAuthToken(res.token);
         onAuthenticated(res.user);
         onToast('Admin session unlocked.');
       } else {
-        const res = await apiRequest<{ token: string; user: UserProfile }>('/api/auth/login', {
-          method: 'POST',
-          body: JSON.stringify({ identifier: email, password }),
-        });
+        const res = await loginUser({ identifier: email, password });
         if (res.user.role !== 'admin') {
+          setActiveSessionUserId(null);
           setError('This account does not have administrator privileges.');
           return;
         }
-        setAuthToken(res.token);
         onAuthenticated(res.user);
         onToast('Admin session unlocked.');
       }

@@ -26,7 +26,14 @@ import {
   type TutorCardData,
   type UserProfile,
 } from './shared/constants.ts';
-import { apiRequest, setAuthToken } from './lib/api.ts';
+import {
+  fetchCourses as fetchCoursesFromSupabase,
+  fetchCurrentUser as fetchCurrentUserFromSupabase,
+  fetchStudentAppointments as fetchAppointmentsFromSupabase,
+  fetchTutors as fetchTutorsFromSupabase,
+  setActiveSessionUserId,
+  updateStudentProfile,
+} from './lib/supabaseService.ts';
 import { TutorAvatar } from './components/StatusPill.tsx';
 import { AuthModal } from './components/AuthModal.tsx';
 import { TutorBookingModal } from './components/TutorBookingModal.tsx';
@@ -87,7 +94,7 @@ export default function App() {
 
   async function fetchCourses() {
     try {
-      const res = await apiRequest<{ courses: CourseItem[] }>('/api/courses');
+      const res = await fetchCoursesFromSupabase();
       setCourses(res.courses);
     } catch {
       // ignore
@@ -97,16 +104,15 @@ export default function App() {
   async function fetchTutors() {
     setLoadingTutors(true);
     try {
-      const params = new URLSearchParams();
-      if (departmentFilter !== 'All') params.set('department', departmentFilter);
-      if (levelFilter !== 'All') params.set('level', levelFilter);
-      if (hallFilter !== 'All') params.set('hall', hallFilter);
-      if (maxRateFilter < MAX_HOURLY_RATE) params.set('maxRate', String(maxRateFilter));
-      if (searchQuery.trim()) params.set('search', searchQuery.trim());
-      if (availableDateFilter) params.set('availableOn', availableDateFilter);
-      params.set('sort', sortBy);
-
-      const res = await apiRequest<{ tutors: TutorCardData[] }>(`/api/tutors?${params.toString()}`);
+      const res = await fetchTutorsFromSupabase({
+        department: departmentFilter !== 'All' ? departmentFilter : undefined,
+        level: levelFilter !== 'All' ? levelFilter : undefined,
+        hall: hallFilter !== 'All' ? hallFilter : undefined,
+        maxRate: maxRateFilter < MAX_HOURLY_RATE ? maxRateFilter : undefined,
+        search: searchQuery.trim() || undefined,
+        availableOn: availableDateFilter || undefined,
+        sort: sortBy,
+      });
       setTutors(res.tutors);
     } catch (err: any) {
       showToast(err.message, 'error');
@@ -122,7 +128,7 @@ export default function App() {
     }
     setLoadingAppointments(true);
     try {
-      const res = await apiRequest<{ appointments: AppointmentItem[] }>('/api/appointments');
+      const res = await fetchAppointmentsFromSupabase();
       setAppointments(res.appointments);
     } catch {
       // ignore
@@ -133,7 +139,7 @@ export default function App() {
 
   async function refreshCurrentUser() {
     try {
-      const res = await apiRequest<{ user: UserProfile }>('/api/auth/me');
+      const res = await fetchCurrentUserFromSupabase();
       setCurrentUser(res.user);
     } catch {
       // ignore
@@ -176,7 +182,7 @@ export default function App() {
   }
 
   function handleLogout() {
-    setAuthToken(null);
+    setActiveSessionUserId(null);
     setCurrentUser(null);
     setActiveTab('dashboard');
     showToast('Signed out cleanly.');
@@ -186,14 +192,11 @@ export default function App() {
     e.preventDefault();
     setSavingProfile(true);
     try {
-      const res = await apiRequest<{ user: UserProfile }>('/api/auth/profile', {
-        method: 'PUT',
-        body: JSON.stringify({
-          fullName: profileName,
-          hall: profileHall,
-          roomNumber: profileRoom,
-          level: profileLevel,
-        }),
+      const res = await updateStudentProfile({
+        fullName: profileName,
+        hall: profileHall,
+        roomNumber: profileRoom,
+        level: profileLevel,
       });
       setCurrentUser(res.user);
       showToast('Campus profile updated.');

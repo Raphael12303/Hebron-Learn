@@ -10,7 +10,11 @@ import {
   X,
 } from 'lucide-react';
 import { BANK_TRANSFER_DETAILS, type AppointmentItem } from '../shared/constants.ts';
-import { apiRequest } from '../lib/api.ts';
+import {
+  cancelStudentAppointment,
+  markAppointmentPaid,
+  submitAppointmentReview,
+} from '../lib/supabaseService.ts';
 import { StatusPill, TutorAvatar } from './StatusPill.tsx';
 
 interface AppointmentsViewProps {
@@ -81,10 +85,7 @@ function PaymentPanel({
   async function handleMarkPaid() {
     setSubmittingClaim(true);
     try {
-      const res = await apiRequest<{ message: string }>(
-        `/api/payments/${appt.id}/mark-paid`,
-        { method: 'POST' }
-      );
+      const res = await markAppointmentPaid(appt.id);
       onToast(res.message);
       onRefresh();
     } catch (err: any) {
@@ -219,9 +220,7 @@ export function AppointmentsView({
 
   async function handleCancel(id: number) {
     try {
-      const res = await apiRequest<{ message: string }>(`/api/appointments/${id}/cancel`, {
-        method: 'POST',
-      });
+      const res = await cancelStudentAppointment(id);
       onToast(res.message);
       onRefresh();
     } catch (err: any) {
@@ -234,10 +233,7 @@ export function AppointmentsView({
     if (!reviewAppt) return;
     setSubmittingReview(true);
     try {
-      const res = await apiRequest<{ message: string }>(`/api/appointments/${reviewAppt.id}/review`, {
-        method: 'POST',
-        body: JSON.stringify({ rating, comment }),
-      });
+      const res = await submitAppointmentReview(reviewAppt.id, { rating, comment });
       onToast(res.message);
       setReviewAppt(null);
       setComment('');

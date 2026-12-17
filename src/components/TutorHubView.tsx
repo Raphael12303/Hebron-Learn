@@ -11,7 +11,19 @@ import {
   type UserProfile,
   type WeeklyAvailability,
 } from '../shared/constants.ts';
-import { apiRequest, setAuthToken } from '../lib/api.ts';
+import {
+  deleteTutorOverride,
+  fetchCourses as fetchCoursesFromSupabase,
+  fetchMyTutorApplication,
+  fetchTutorHub,
+  resetTutorWeeklyAvailability,
+  respondToBooking,
+  saveTutorOverride,
+  submitTutorApplication,
+  updateTutorAvailability,
+  updateTutorRate,
+  verifyStudentCredentials,
+} from '../lib/supabaseService.ts';
 import { StatusPill } from './StatusPill.tsx';
 import { CourseCatalogSelector } from './CourseCatalogSelector.tsx';
 
@@ -99,7 +111,7 @@ export function TutorHubView({
   async function loadData() {
     setLoading(true);
     try {
-      const coursesRes = await apiRequest<{ courses: CourseItem[] }>('/api/courses').catch(() => null);
+      const coursesRes = await fetchCoursesFromSupabase().catch(() => null);
       if (coursesRes?.courses) {
         setCatalogCourses(coursesRes.courses);
       }
@@ -109,17 +121,7 @@ export function TutorHubView({
         return;
       }
       if (currentUser.hasTutorProfile && mode === 'hub') {
-        const res = await apiRequest<{
-          tutorProfile: {
-            bio: string;
-            hourlyRate: number;
-            hall: string;
-            courses: string[];
-            weeklyAvailability: WeeklyAvailability;
-          };
-          appointments: AppointmentItem[];
-          overrides: Array<{ id: number; overrideDate: string; slots: string[]; note: string | null }>;
-        }>('/api/tutor/hub');
+        const res = await fetchTutorHub();
         setBio(res.tutorProfile.bio);
         setHourlyRate(res.tutorProfile.hourlyRate);
         setHall(res.tutorProfile.hall);
@@ -128,9 +130,7 @@ export function TutorHubView({
         setHubAppointments(res.appointments);
         setOverrides(res.overrides);
       } else {
-        const res = await apiRequest<{ application: TutorApplicationItem | null }>(
-          '/api/tutor-applications/me'
-        );
+        const res = await fetchMyTutorApplication();
         setApplication(res.application);
       }
     } catch (err: any) {
@@ -149,25 +149,16 @@ export function TutorHubView({
     setVerifyError('');
     setVerifyingStudent(true);
     try {
-      const res = await apiRequest<{ verified: boolean; token: string; user: UserProfile }>(
-        '/api/auth/verify-student-credentials',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            identifier: studentIdentifier,
-            password: studentPassword,
-          }),
-        }
-      );
-      setAuthToken(res.token);
+      const res = await verifyStudentCredentials({
+        identifier: studentIdentifier,
+        password: studentPassword,
+      });
       onStudentVerified(res.user);
       setCredentialsConfirmed(true);
       setStudentPassword('');
       setHall(res.user.hall || HALLS[0]);
       onToast(`Student credentials confirmed for ${res.user.fullName}.`);
-      const appRes = await apiRequest<{ application: TutorApplicationItem | null }>(
-        '/api/tutor-applications/me'
-      );
+      const appRes = await fetchMyTutorApplication();
       setApplication(appRes.application);
     } catch (err: any) {
       setVerifyError(err.message);
@@ -216,16 +207,13 @@ export function TutorHubView({
     e.preventDefault();
     setSubmitting(true);
     try {
-      const res = await apiRequest<{ message: string }>('/api/tutor-applications', {
-        method: 'POST',
-        body: JSON.stringify({
-          bio,
-          hourlyRate,
-          hall,
-          courses: selectedCourses,
-          weeklyAvailability: weeklyGrid,
-          photoData,
-        }),
+      const res = await submitTutorApplication({
+        bio,
+        hourlyRate,
+        hall,
+        courses: selectedCourses,
+        weeklyAvailability: weeklyGrid,
+        photoData,
       });
       onToast(res.message);
       loadData();
@@ -238,10 +226,7 @@ export function TutorHubView({
 
   async function handleRespondBooking(id: number, action: 'accept' | 'decline') {
     try {
-      const res = await apiRequest<{ message: string }>(`/api/tutor/appointments/${id}/respond`, {
-        method: 'POST',
-        body: JSON.stringify({ action }),
-      });
+      const res = await respondToBooking(id, action);
       onToast(res.message);
       loadData();
     } catch (err: any) {
@@ -257,10 +242,7 @@ export function TutorHubView({
     }
     setSavingRate(true);
     try {
-      const res = await apiRequest<{ hourlyRate: number; message: string }>('/api/tutor/rate', {
-        method: 'PUT',
-        body: JSON.stringify({ hourlyRate }),
-      });
+      const res = await updateTutorRate(hourlyRate);
       setHourlyRate(res.hourlyRate);
       onToast(res.message);
       onDataMutated?.();
@@ -276,16 +258,13 @@ export function TutorHubView({
     e.preventDefault();
     setSubmitting(true);
     try {
-      const res = await apiRequest<{ message: string }>('/api/tutor/availability', {
-        method: 'PUT',
-        body: JSON.stringify({
-          bio,
-          hourlyRate,
-          hall,
-          courses: selectedCourses,
-          weeklyAvailability: weeklyGrid,
-          saveAsDefault,
-        }),
+      const res = await updateTutorAvailability({
+        bio,
+        hourlyRate,
+        hall,
+        courses: selectedCourses,
+        weeklyAvailability: weeklyGrid,
+        saveAsDefault,
       });
       onToast(res.message);
       onDataMutated?.();
@@ -300,13 +279,10 @@ export function TutorHubView({
   async function handleSaveOverride(e: FormEvent) {
     e.preventDefault();
     try {
-      const res = await apiRequest<{ message: string }>('/api/tutor/availability/override', {
-        method: 'PUT',
-        body: JSON.stringify({
-          overrideDate,
-          slots: overrideSlots,
-          note: overrideNote,
-        }),
+      const res = await saveTutorOverride({
+        overrideDate,
+        slots: overrideSlots,
+        note: overrideNote,
       });
       onToast(res.message);
       setOverrideNote('');
@@ -318,9 +294,7 @@ export function TutorHubView({
 
   async function handleDeleteOverride(date: string) {
     try {
-      await apiRequest(`/api/tutor/availability/override/${encodeURIComponent(date)}`, {
-        method: 'DELETE',
-      });
+      await deleteTutorOverride(date);
       onToast('Date override removed.');
       loadData();
     } catch (err: any) {
@@ -330,9 +304,7 @@ export function TutorHubView({
 
   async function handleResetWeekly() {
     try {
-      const res = await apiRequest<{ message: string }>('/api/tutor/availability/reset-weekly', {
-        method: 'POST',
-      });
+      const res = await resetTutorWeeklyAvailability();
       onToast(res.message);
       loadData();
     } catch (err: any) {
