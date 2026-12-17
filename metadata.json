@@ -1,0 +1,6 @@
+{
+  "name": "Hebron Learn",
+  "description": "Campus peer-to-peer student tutoring marketplace with verified @stu.cu.edu.ng accounts, conflict-free hourly booking, automated bank transfer detection, and tutor hub.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
