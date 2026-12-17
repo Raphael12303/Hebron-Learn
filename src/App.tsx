@@ -44,10 +44,13 @@ import { AdminGate } from './components/AdminGate.tsx';
 
 type NavTab = 'dashboard' | 'explore' | 'appointments' | 'apply' | 'hub' | 'profile';
 
+function isAdminPath(pathname: string = window.location.pathname): boolean {
+  const normalized = pathname.toLowerCase().replace(/\/+$/, '') || '/';
+  return normalized === '/admin' || normalized.startsWith('/admin/');
+}
+
 export default function App() {
-  const [isAdminRoute, setIsAdminRoute] = useState(
-    () => window.location.pathname === '/admin'
-  );
+  const [isAdminRoute, setIsAdminRoute] = useState(() => isAdminPath());
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -169,7 +172,7 @@ export default function App() {
   // Sync /admin URL navigation cleanly
   useEffect(() => {
     const onPopState = () => {
-      setIsAdminRoute(window.location.pathname === '/admin');
+      setIsAdminRoute(isAdminPath());
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
