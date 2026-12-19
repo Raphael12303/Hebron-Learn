@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { GraduationCap, MailCheck, User, X } from 'lucide-react';
+import { GraduationCap, User, X } from 'lucide-react';
 import {
   ALLOWED_EMAIL_DOMAIN,
   COLLEGES_AND_DEPARTMENTS,
@@ -11,15 +11,17 @@ import {
 import {
   loginUser,
   registerStudent,
-  resendStudentOtp,
-  verifyStudentOtp,
 } from '../lib/supabaseService.ts';
 
 interface AuthModalProps {
   open: boolean;
   initialMode?: 'login' | 'register';
   onClose: () => void;
-  onAuthenticated: (user: UserProfile, loginAs?: 'student' | 'tutor') => void;
+  onAuthenticated: (
+    user: UserProfile,
+    loginAs?: 'student' | 'tutor',
+    isNewRegistration?: boolean
+  ) => void;
   onToast: (msg: string, tone?: 'success' | 'error') => void;
 }
 
@@ -30,7 +32,7 @@ export function AuthModal({
   onAuthenticated,
   onToast,
 }: AuthModalProps) {
-  const [mode, setMode] = useState<'login' | 'register' | 'otp'>(initialMode);
+  const [mode, setMode] = useState<'login' | 'register'>(initialMode);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -49,11 +51,6 @@ export function AuthModal({
   const [hall, setHall] = useState<string>(HALLS[0]);
   const [roomNumber, setRoomNumber] = useState('');
   const [regPassword, setRegPassword] = useState('');
-
-  // OTP fields
-  const [otpEmail, setOtpEmail] = useState('');
-  const [otpCode, setOtpCode] = useState('');
-  const [devOtpPreview, setDevOtpPreview] = useState('');
 
   useEffect(() => {
     if (!open) return;
@@ -77,13 +74,7 @@ export function AuthModal({
       );
       onClose();
     } catch (err: any) {
-      if (err.data?.needsVerification && err.data?.email) {
-        setOtpEmail(err.data.email);
-        setMode('otp');
-        setError('Please verify your @stu.cu.edu.ng OTP first.');
-      } else {
-        setError(err.message);
-      }
+      setError(err.message);
     } finally {
       setLoading(false);
     }
@@ -110,40 +101,9 @@ export function AuthModal({
         hall,
         roomNumber,
       });
-      setOtpEmail(res.email);
-      setDevOtpPreview(res.devOtpPreview || '');
-      setMode('otp');
+      onAuthenticated(res.user, 'student', true);
       onToast(res.message);
-    } catch (err: any) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function handleVerifyOtp(e: FormEvent) {
-    e.preventDefault();
-    setError('');
-    setLoading(true);
-    try {
-      const res = await verifyStudentOtp({ email: otpEmail, otp: otpCode });
-      onAuthenticated(res.user, 'student');
-      onToast('Student email verified! Welcome to Hebron Learn.');
       onClose();
-    } catch (err: any) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function handleResendOtp() {
-    setError('');
-    setLoading(true);
-    try {
-      const res = await resendStudentOtp(otpEmail);
-      setDevOtpPreview(res.devOtpPreview || '');
-      onToast('Fresh verification OTP issued.');
     } catch (err: any) {
       setError(err.message);
     } finally {
@@ -193,7 +153,7 @@ export function AuthModal({
                 setError('');
               }}
               className={`flex-1 rounded-lg px-3 py-2 text-xs font-semibold whitespace-nowrap transition-colors ${
-                mode === 'register' || mode === 'otp'
+                mode === 'register'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
@@ -437,59 +397,8 @@ export function AuthModal({
                 disabled={loading}
                 className="w-full rounded-xl bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-60 transition-colors"
               >
-                {loading ? 'Sending OTP...' : 'Register Student Account & Verify Email'}
+                {loading ? 'Creating Account...' : 'Create Student Account'}
               </button>
-            </form>
-          )}
-
-          {mode === 'otp' && (
-            <form onSubmit={handleVerifyOtp} className="space-y-4">
-              <div className="flex items-start gap-3">
-                <div className="rounded-xl bg-blue-50 p-2.5 text-blue-700">
-                  <MailCheck className="h-5 w-5" />
-                </div>
-                <div>
-                  <h2 className="text-xl font-bold text-slate-900">Verify Student Email</h2>
-                  <p className="mt-1 text-sm text-slate-600">
-                    Enter the 6-digit OTP issued for <span className="font-mono text-slate-900">{otpEmail}</span>.
-                  </p>
-                </div>
-              </div>
-
-              {devOtpPreview && (
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-900">
-                  Sandbox OTP Preview (SMTP bypass for testing):{' '}
-                  <span className="font-mono font-bold text-sm tracking-widest ml-1">{devOtpPreview}</span>
-                </div>
-              )}
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">6-Digit OTP Code</label>
-                <input
-                  type="text"
-                  required
-                  maxLength={6}
-                  value={otpCode}
-                  onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ''))}
-                  placeholder="123456"
-                  className="w-full rounded-xl border border-slate-300 px-4 py-3 text-center text-lg font-mono tracking-[0.4em] focus:border-blue-600 focus:outline-none"
-                />
-              </div>
-              <button
-                type="submit"
-                disabled={loading || otpCode.length !== 6}
-                className="w-full rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60 transition-colors"
-              >
-                {loading ? 'Verifying...' : 'Confirm Verification & Sign In'}
-              </button>
-              <div className="flex items-center justify-between text-xs text-slate-600">
-                <button type="button" onClick={handleResendOtp} className="font-semibold text-blue-700 hover:underline">
-                  Resend 6-digit OTP
-                </button>
-                <button type="button" onClick={() => setMode('register')} className="hover:underline">
-                  Back to Registration
-                </button>
-              </div>
             </form>
           )}
         </div>

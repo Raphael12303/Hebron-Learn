@@ -1097,10 +1097,12 @@ export default function App() {
         open={authModalOpen}
         initialMode={authModalMode}
         onClose={() => setAuthModalOpen(false)}
-        onAuthenticated={(user, loginAs) => {
+        onAuthenticated={(user, loginAs, isNewRegistration) => {
           setCurrentUser(user);
           if (loginAs === 'tutor' && user.hasTutorProfile) {
             setActiveTab('hub');
+          } else if (isNewRegistration) {
+            setActiveTab('dashboard');
           }
         }}
         onToast={showToast}

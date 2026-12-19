@@ -651,10 +651,10 @@ export async function loginUser(input: {
   }
 
   if (matchedUser.role !== 'admin' && !isUserVerifiedFlag(matchedUser.is_verified)) {
-    throw new ServiceError('Email verification required before sign in.', 403, {
-      needsVerification: true,
-      email: matchedUser.email,
-    });
+    throw new ServiceError(
+      'This account is not active yet. Please contact campus support to activate it.',
+      403
+    );
   }
 
   const formatted = await formatUserRow(matchedUser);
@@ -679,7 +679,7 @@ export async function registerStudent(input: {
   level: number;
   hall: string;
   roomNumber: string;
-}): Promise<{ email: string; devOtpPreview: string; message: string }> {
+}): Promise<{ user: UserProfile; message: string }> {
   const supabase = getSupabase();
   const cleanUsername = String(input.username || '').trim().toLowerCase();
   const cleanName = String(input.fullName || '').trim();
@@ -719,22 +719,11 @@ export async function registerStudent(input: {
   }
 
   const [{ data: existingByEmail }, { data: existingByUsername }] = await Promise.all([
-    supabase.from('users').select('id, is_verified').eq('email', cleanEmail).maybeSingle(),
-    supabase.from('users').select('id, is_verified').eq('username', cleanUsername).maybeSingle(),
+    supabase.from('users').select('id').eq('email', cleanEmail).maybeSingle(),
+    supabase.from('users').select('id').eq('username', cleanUsername).maybeSingle(),
   ]);
 
-  const existing = existingByEmail || existingByUsername;
-  if (existing && existing.is_verified) {
-    throw new ServiceError(
-      'An account with this username or @stu.cu.edu.ng email already exists.',
-      409
-    );
-  }
-  if (
-    existingByEmail &&
-    existingByUsername &&
-    existingByEmail.id !== existingByUsername.id
-  ) {
+  if (existingByEmail || existingByUsername) {
     throw new ServiceError(
       'An account with this username or @stu.cu.edu.ng email already exists.',
       409
@@ -742,27 +731,10 @@ export async function registerStudent(input: {
   }
 
   const passwordHash = await hashPassword(String(input.password));
-  const otpCode = String(randomInt(100000, 999999));
-  const otpHash = await bcrypt.hash(otpCode, 8);
-  const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
 
-  if (existing && !existing.is_verified) {
-    const { error } = await supabase
-      .from('users')
-      .update({
-        username: cleanUsername,
-        full_name: cleanName,
-        password_hash: passwordHash,
-        reg_number: cleanReg,
-        department: cleanDept,
-        level: cleanLevel,
-        hall: cleanHall,
-        room_number: cleanRoom,
-      })
-      .eq('id', existing.id);
-    if (error) throw new ServiceError(error.message);
-  } else {
-    const { error } = await supabase.from('users').insert({
+  const { data: createdUser, error } = await supabase
+    .from('users')
+    .insert({
       username: cleanUsername,
       full_name: cleanName,
       email: cleanEmail,
@@ -773,115 +745,20 @@ export async function registerStudent(input: {
       level: cleanLevel,
       hall: cleanHall,
       room_number: cleanRoom,
-      is_verified: 0,
-    });
-    if (error) throw new ServiceError(error.message);
-  }
-
-  await supabase.from('otp_verifications').update({ consumed: 1 }).eq('email', cleanEmail);
-  const { error: otpErr } = await supabase.from('otp_verifications').insert({
-    email: cleanEmail,
-    otp_hash: otpHash,
-    expires_at: expiresAt,
-    consumed: 0,
-  });
-  if (otpErr) throw new ServiceError(otpErr.message);
-
-  return {
-    message: `6-digit verification OTP sent to ${cleanEmail}.`,
-    email: cleanEmail,
-    devOtpPreview: otpCode,
-  };
-}
-
-export async function resendStudentOtp(email: string): Promise<{
-  message: string;
-  devOtpPreview: string;
-}> {
-  const supabase = getSupabase();
-  const cleanEmail = String(email || '').trim().toLowerCase();
-  if (!cleanEmail.endsWith(ALLOWED_EMAIL_DOMAIN)) {
-    throw new ServiceError(`Valid ${ALLOWED_EMAIL_DOMAIN} email required.`);
-  }
-
-  const { data: user } = await supabase
-    .from('users')
-    .select('id, is_verified')
-    .eq('email', cleanEmail)
-    .maybeSingle();
-
-  if (!user) {
-    throw new ServiceError('Account not found.', 404);
-  }
-  if (user.is_verified) {
-    throw new ServiceError('This email is already verified. You can sign in.');
-  }
-
-  const otpCode = String(randomInt(100000, 999999));
-  const otpHash = await bcrypt.hash(otpCode, 8);
-  const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
-
-  await supabase.from('otp_verifications').update({ consumed: 1 }).eq('email', cleanEmail);
-  const { error } = await supabase.from('otp_verifications').insert({
-    email: cleanEmail,
-    otp_hash: otpHash,
-    expires_at: expiresAt,
-    consumed: 0,
-  });
-  if (error) throw new ServiceError(error.message);
-
-  return {
-    message: `Fresh 6-digit OTP issued for ${cleanEmail}.`,
-    devOtpPreview: otpCode,
-  };
-}
-
-export async function verifyStudentOtp(input: {
-  email: string;
-  otp: string;
-}): Promise<{ user: UserProfile }> {
-  const supabase = getSupabase();
-  const cleanEmail = String(input.email || '').trim().toLowerCase();
-  const otp = String(input.otp || '').trim();
-
-  if (!cleanEmail || !otp) {
-    throw new ServiceError('Email and 6-digit OTP are required.');
-  }
-
-  const { data: records } = await supabase
-    .from('otp_verifications')
-    .select('*')
-    .eq('email', cleanEmail)
-    .eq('consumed', 0)
-    .order('id', { ascending: false })
-    .limit(1);
-
-  const record = records?.[0];
-  if (!record) {
-    throw new ServiceError('No active OTP found. Request a new code.');
-  }
-  if (new Date(record.expires_at).getTime() < Date.now()) {
-    throw new ServiceError('OTP has expired. Request a fresh code.');
-  }
-  const match = await bcrypt.compare(otp, record.otp_hash);
-  if (!match) {
-    throw new ServiceError('Incorrect 6-digit OTP code.');
-  }
-
-  await supabase.from('otp_verifications').update({ consumed: 1 }).eq('id', record.id);
-  const { data: user, error } = await supabase
-    .from('users')
-    .update({ is_verified: 1 })
-    .eq('email', cleanEmail)
+      is_verified: 1,
+    })
     .select('*')
     .single();
 
-  if (error || !user) {
-    throw new ServiceError(error?.message || 'Failed to verify student account.');
+  if (error || !createdUser) {
+    throw new ServiceError(error?.message || 'Failed to create student account.');
   }
 
-  setActiveSessionUserId(user.id);
-  return { user: await formatUserRow(user) };
+  setActiveSessionUserId(createdUser.id);
+  return {
+    user: await formatUserRow(createdUser),
+    message: `Welcome to Hebron Learn, ${createdUser.full_name}!`,
+  };
 }
 
 export async function verifyStudentCredentials(input: {
